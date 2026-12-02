@@ -1,6 +1,7 @@
 """Хранилище на SQLite: игроки, клановые войны, настройки."""
 import os
 import sqlite3
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -60,8 +61,20 @@ def now_iso() -> str:
     return datetime.now().replace(microsecond=0).isoformat(sep=" ")
 
 
+# стилизованные «маленькие заглавные» → обычные буквы (ǫ генераторы ставят вместо q)
+_SMALL_CAPS = dict(zip(
+    "ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘǫǪʀꜱᴛᴜᴠᴡʏᴢ",
+    "abcdefghijklmnopqqrstuvwyz",
+))
+
+
 def nick_key(nick: str) -> str:
-    return " ".join(nick.split()).casefold()
+    """Ключ для поиска ника: без стилизации, диакритики (Č→c, Ó→o, ё→е) и регистра.
+    Поэтому «cg kqcher» находит «Čɢ ᴋǫᴄʜᴇʀ», а «серегазабивная» — «Серёгазабивная»."""
+    text = "".join(_SMALL_CAPS.get(ch, ch) for ch in nick)
+    text = unicodedata.normalize("NFKD", text)
+    text = "".join(ch for ch in text if not unicodedata.combining(ch))
+    return " ".join(text.split()).casefold()
 
 
 @dataclass
@@ -143,6 +156,14 @@ class Database:
         cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(players)")}
         if "dirty" not in cols:
             self.conn.execute("ALTER TABLE players ADD COLUMN dirty INTEGER NOT NULL DEFAULT 0")
+        # пересчёт ключей поиска (если правило нормализации ников поменялось)
+        for r in self.conn.execute("SELECT id, nick, nick_key FROM players").fetchall():
+            key = nick_key(r["nick"])
+            if key != r["nick_key"]:
+                try:
+                    self.conn.execute("UPDATE players SET nick_key = ? WHERE id = ?", (key, r["id"]))
+                except sqlite3.IntegrityError:
+                    pass
 
     # ---------- настройки ----------
     def get_setting(self, key: str) -> str | None:
