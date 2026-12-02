@@ -6,6 +6,7 @@
 import asyncio
 import logging
 import math
+import re
 from html import escape
 
 from aiogram import Bot, F, Router
@@ -18,7 +19,8 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
-from ..cards import CAPTION_LIMIT, build_card, delete_card, fmt, fmt_date, publish_card, publish_many
+from ..cards import (CAPTION_LIMIT, DEFAULT_ICONS, DEFAULT_TEMPLATE, PLACEHOLDERS, build_card, delete_card, fmt,
+                     fmt_date, get_icons, get_template, publish_card, publish_many, visible_len)
 from ..config import Config
 from ..db import Database
 from . import war as kv
@@ -113,6 +115,7 @@ def main_screen(db: Database, page: int) -> tuple[str, InlineKeyboardMarkup]:
             btn("▶️", "home", n=page + 1) if page < pages - 1 else btn("·", "noop", n=page),
         )
     b.row(btn("➕ Добавить игроков", "q_add", n=page), btn("⚔️ КВ", "kv", n=page))
+    b.row(btn("🎨 Оформление карточки", "tpl", n=page))
     if dirty:
         b.row(btn(f"📤 Опубликовать все черновики ({len(dirty)})", "pub_all", n=page))
     return "\n".join(lines), b.as_markup()
@@ -139,7 +142,7 @@ def player_screen(db: Database, cfg: Config, pid: int, page: int,
     head.append("Ниже — карточка, как она будет выглядеть в ветке:")
     header = "\n".join(head) + SEPARATOR
 
-    limit = (CAPTION_LIMIT if p.photo_id else 4096) - len(header)
+    limit = (CAPTION_LIMIT if p.photo_id else 4096) - visible_len(header)
     text = header + build_card(db, cfg, p, limit)
 
     warn_n = len(db.list_warnings(p.id))
@@ -201,6 +204,34 @@ def kv_screen(db: Database, page: int):
     return text, kb(*rows)
 
 
+TOKEN_RE = re.compile(r"<tg-emoji[^>]*>.*?</tg-emoji>|\S+", re.S)
+
+
+def tpl_screen(db: Database, page: int):
+    custom = bool(db.get_setting("card_template"))
+    icons = get_icons(db)
+    labels = "\n".join(f"<code>{{{k}}}</code> — {v}" for k, v in PLACEHOLDERS.items())
+    text = (
+        "🎨 <b>Оформление карточки</b>\n\n"
+        f"Сейчас: <b>{'свой шаблон' if custom else 'стандартный шаблон'}</b>\n"
+        f"Значки истории КВ: {icons[0]} участвовал · {icons[1]} не участвовал · {icons[2]} КВ идёт\n\n"
+        "<b>Как сделать своё оформление:</b>\n"
+        "1. Нажми «📄 Текущий шаблон» — бот пришлёт его, скопируй.\n"
+        "2. Нажми «✏️ Задать шаблон» и отправь свою версию: любые эмодзи (и премиум), "
+        "<b>жирный</b>, <i>курсив</i>, цитаты.\n"
+        "3. Вместо данных игрока пиши метки в фигурных скобках:\n\n"
+        f"{labels}"
+    )
+    rows = [
+        [btn("✏️ Задать шаблон", "q_tpl", n=page), btn("📄 Текущий шаблон", "tpl_show", n=page)],
+        [btn("🎯 Значки истории КВ", "q_icons", n=page), btn("👁 Предпросмотр", "tpl_prev", n=page)],
+    ]
+    if custom or db.get_setting("kv_icons"):
+        rows.append([btn("♻️ Вернуть стандартное оформление", "tpl_reset", n=page)])
+    rows.append([btn("⬅️ Назад", "home", n=page)])
+    return text, kb(*rows)
+
+
 PROMPTS = {
     "q_kv": "⚔️ Введи очки <b>{nick}</b> {war} — одним числом.\n0 — не участвовал.",
     "q_name": "👤 Отправь имя в Telegram для <b>{nick}</b>.\n«-» — убрать имя.",
@@ -211,6 +242,12 @@ PROMPTS = {
     "q_add": ("➕ Отправь ники игроков, каждый с новой строки.\n"
               "Можно сразу с именем и юзом:\n<code>Shaman | Паша | @pashka\nDragonSlayer\nМага Огня | Маша</code>\n\n"
               "Карточки появятся как черновики — проверишь и опубликуешь."),
+    "q_tpl": ("✏️ Отправь шаблон карточки <b>одним сообщением</b> — так, как карточка должна выглядеть.\n\n"
+              "Вместо данных — метки: <code>{ник}</code>, <code>{телеграм}</code>, <code>{кв_история}</code> и т.д. "
+              "(список — на экране оформления).\n\n"
+              "Карточки не изменятся в ветке, пока не нажмёшь «📤 Опубликовать все черновики»."),
+    "q_icons": ("🎯 Отправь <b>3 эмодзи через пробел</b> для истории КВ:\n"
+                "участвовал · не участвовал · КВ идёт.\n\nНапример: ✅ ❌ ⏳ (премиум-эмодзи тоже можно)"),
     "q_bulk": ("📝 Отправь очки КВ списком, каждый игрок с новой строки:\n"
                "<code>Shaman 2100\nDragonSlayer 1850\nМага Огня 0</code>"),
 }
@@ -342,6 +379,33 @@ async def on_button(cb: CallbackQuery, callback_data: Cb, state: FSMContext,
             text = "КВ уже завершена."
         await show(bot, chat_id, cb.message, text, kb([btn("⬅️ В меню", "home", n=page)]))
 
+    elif a == "tpl":
+        text, markup = tpl_screen(db, page)
+        await show(bot, chat_id, cb.message, text, markup)
+
+    elif a == "tpl_show":
+        icons = get_icons(db)
+        await bot.send_message(chat_id, get_template(db))
+        await bot.send_message(chat_id, " ".join(icons))
+        toast = "Шаблон и значки отправлены ниже — скопируй и поправь"
+        text, markup = tpl_screen(db, page)
+        await show(bot, chat_id, None, text, markup)
+
+    elif a == "tpl_prev":
+        players = db.list_players()
+        if not players:
+            await cb.answer("Сначала добавь хотя бы одного игрока.", show_alert=True)
+            return
+        await show_preview(bot, chat_id, cb.message, db, cfg, players[0].id, page)
+
+    elif a == "tpl_reset":
+        db.set_setting("card_template", "")
+        db.set_setting("kv_icons", "")
+        db.mark_all_dirty()
+        toast = "Стандартное оформление возвращено"
+        text, markup = tpl_screen(db, page)
+        await show(bot, chat_id, cb.message, text, markup)
+
     elif a == "kv_hist":
         await show(bot, chat_id, cb.message, kv.history_text(db), kb([btn("⬅️ Назад", "kv", n=page)]))
 
@@ -357,6 +421,25 @@ async def open_player(bot: Bot, chat_id: int, old: Message | None, db: Database,
         return
     text, markup, photo = screen
     await show(bot, chat_id, old, text, markup, photo)
+
+
+async def show_preview(bot: Bot, chat_id: int, old: Message | None, db: Database, cfg: Config,
+                       pid: int, page: int, note: str = "") -> None:
+    p = db.get_player(pid)
+    header = (note + "\n" if note else "") + f"👁 Так будет выглядеть карточка ({escape(p.nick)}):" + SEPARATOR
+    limit = (CAPTION_LIMIT if p.photo_id else 4096) - visible_len(header)
+    text = header + build_card(db, cfg, p, limit)
+    rows = []
+    if any(x.dirty for x in db.list_players()):
+        rows.append([btn("📤 Опубликовать все черновики", "pub_all", n=page)])
+    rows.append([btn("🎨 К оформлению", "tpl", n=page), btn("⬅️ В меню", "home", n=page)])
+    try:
+        await show(bot, chat_id, old, text, kb(*rows), p.photo_id)
+    except TelegramBadRequest as e:
+        await show(bot, chat_id, old,
+                   f"⚠️ Telegram не принял карточку: <code>{escape(str(e))}</code>\n"
+                   "Проверь шаблон или верни стандартное оформление.",
+                   kb([btn("🎨 К оформлению", "tpl", n=page)]))
 
 
 async def publish_bg(bot: Bot, db: Database, cfg: Config, chat_id: int, ids: list[int],
@@ -381,7 +464,12 @@ async def ask(cb: CallbackQuery, state: FSMContext, bot: Bot, db: Database,
         war_title = (f"в КВ «{escape(war.title)}»" if war
                      else f"(КВ сейчас не идёт — начнётся новая «{escape(kv.default_title(db))}»)")
     text = PROMPTS[field].format(nick=nick, war=war_title)
-    back = btn("✖️ Отмена", "pl", pid, page) if pid else btn("✖️ Отмена", "home", n=page)
+    if field in ("q_tpl", "q_icons"):
+        back = btn("✖️ Отмена", "tpl", n=page)
+    elif pid:
+        back = btn("✖️ Отмена", "pl", pid, page)
+    else:
+        back = btn("✖️ Отмена", "home", n=page)
     msg_id = await show(bot, cb.message.chat.id, cb.message, text, kb([back]))
     await state.set_state(Input.waiting)
     await state.update_data(f=field, p=pid, n=page, prompt=msg_id)
@@ -445,6 +533,46 @@ async def on_input(message: Message, state: FSMContext, bot: Bot, db: Database, 
         if updated:
             extra += "\n📝 Карточки обновлены как черновики — опубликуй их кнопкой ниже."
         await done(to_main=True, extra=extra)
+        return
+
+    # --- оформление ---
+    if field == "q_tpl":
+        if not (message.text or message.caption):
+            await message.answer("Пришли шаблон текстом (без картинки).")
+            return
+        template = message.html_text
+        if visible_len(template) > 800:
+            await message.answer("Шаблон слишком длинный: подпись к фото в Telegram — максимум 1024 символа, "
+                                 "а ещё нужно место для данных. Сократи до ~800 символов.")
+            return
+        unknown = sorted({m.strip().lower() for m in re.findall(r"\{([^{}\n]{1,40})\}", template)}
+                         - set(PLACEHOLDERS))
+        db.set_setting("card_template", template)
+        db.mark_all_dirty()
+        note = "🎨 <b>Шаблон сохранён.</b> В ветке карточки обновятся после «📤 Опубликовать все черновики»."
+        if unknown:
+            note += "\n⚠️ Неизвестные метки (останутся как есть): " + ", ".join(escape(u) for u in unknown)
+        if "{ник}" not in template.lower():
+            note += "\n⚠️ В шаблоне нет метки {ник}."
+        await state.clear()
+        players = db.list_players()
+        if players:
+            await show_preview(bot, chat_id, None, db, cfg, players[0].id, page, note)
+        else:
+            t, m = tpl_screen(db, page)
+            await show(bot, chat_id, None, note + "\n\n" + t, m)
+        return
+
+    if field == "q_icons":
+        tokens = TOKEN_RE.findall(message.html_text or "")
+        if len(tokens) != 3:
+            await message.answer("Нужно ровно 3 эмодзи через пробел, например: ✅ ❌ ⏳")
+            return
+        db.set_setting("kv_icons", "\n".join(tokens))
+        db.mark_all_dirty()
+        await state.clear()
+        t, m = tpl_screen(db, page)
+        await show(bot, chat_id, None, "🎯 Значки сохранены.\n\n" + t, m)
         return
 
     # --- поля конкретного игрока ---

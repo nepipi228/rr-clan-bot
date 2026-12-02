@@ -1,8 +1,9 @@
 """Карточки игроков: текст, скриншот, публикация и обновление в ветке."""
 import asyncio
 import logging
+import re
 from datetime import datetime
-from html import escape
+from html import escape, unescape
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
@@ -28,64 +29,135 @@ def fmt_date(iso: str) -> str:
         return iso
 
 
-def render_card(p: Player, stats: WarStats, history: list[HistoryItem], cfg: Config,
-                warnings: list[Warning] | None = None) -> str:
-    lines = [f"🎮 <b>{escape(p.nick)}</b>", ""]
+DEFAULT_TEMPLATE = """🎮 <b>{ник}</b>
 
-    if p.tg_name and p.tg_username:
-        lines.append(f"👤 {escape(p.tg_name)} · @{escape(p.tg_username)}")
-    elif p.tg_username:
-        lines.append(f"👤 @{escape(p.tg_username)}")
-    elif p.tg_name:
-        lines.append(f"👤 {escape(p.tg_name)}")
-    else:
-        lines.append("👤 Telegram не указан")
-    lines.append(f"📅 В клане с {fmt_date(p.joined_at)}")
+👤 {телеграм}
+📅 В клане с {в_клане_с}
+{предупреждения_блок}
 
-    warnings = warnings or []
+⚔️ <b>Клановые войны</b>
+{кв_сводка}
+
+<b>Последние КВ:</b>
+{кв_история}"""
+
+DEFAULT_ICONS = ("✅", "❌", "⏳")  # участвовал / не участвовал / КВ идёт
+
+# Описание меток для подсказки в панели
+PLACEHOLDERS = {
+    "ник": "игровой ник",
+    "имя": "имя в Telegram",
+    "юз": "@username в Telegram",
+    "телеграм": "имя и юз одной строкой (или «Telegram не указан»)",
+    "в_клане_с": "дата добавления",
+    "предупреждения": "число, например 1/3",
+    "предупреждения_список": "причины предупреждений, каждая с новой строки",
+    "предупреждения_блок": "готовый блок: «🟢 нет» или «⚠️ 1/3» + причины",
+    "кв_участие": "например 5 из 6 (83%)",
+    "кв_всего": "сумма очков за все КВ",
+    "кв_среднее": "среднее за КВ",
+    "кв_лучшая": "лучший результат и название КВ",
+    "кв_сводка": "готовый блок: участие, всего, лучшая",
+    "кв_история": "последние КВ, каждая с новой строки",
+}
+
+PLACEHOLDER_RE = re.compile(r"\{([^{}\n]{1,40})\}")
+TAG_RE = re.compile(r"<[^>]+>")
+
+
+def visible_len(html_text: str) -> int:
+    """Длина текста так, как её считает Telegram (без HTML-тегов)."""
+    return len(unescape(TAG_RE.sub("", html_text)))
+
+
+def card_values(p: Player, stats: WarStats, history: list[HistoryItem], cfg: Config,
+                warnings: list[Warning], icons: tuple[str, str, str]) -> dict[str, str]:
+    name = escape(p.tg_name) if p.tg_name else ""
+    user = f"@{escape(p.tg_username)}" if p.tg_username else ""
+    telegram = " · ".join(x for x in (name, user) if x) or "Telegram не указан"
+
+    warn_lines = [f"• {fmt_date(w.created_at)[:5]} — {escape(w.reason)}" for w in warnings]
     if warnings:
         icon = "🔴" if len(warnings) >= cfg.warn_limit else "⚠️"
-        lines.append(f"{icon} Предупреждения: {len(warnings)}/{cfg.warn_limit}")
-        for w in warnings[-cfg.warn_limit:]:
-            lines.append(f"   • {fmt_date(w.created_at)[:5]} — {escape(w.reason)}")
+        warn_block = f"{icon} Предупреждения: {len(warnings)}/{cfg.warn_limit}\n" + "\n".join(
+            "   " + l for l in warn_lines[-cfg.warn_limit:])
     else:
-        lines.append("🟢 Предупреждений нет")
-    lines.append("")
-    lines.append(f"⚔️ <b>Клановые войны</b> · {escape(cfg.points_label)}")
+        warn_block = "🟢 Предупреждений нет"
 
-    if stats.wars_total == 0 and not history:
-        lines.append("Пока нет данных")
+    played_icon, missed_icon, live_icon = icons
+    hist_lines = []
+    for h in history:
+        if not h.finished:
+            icon, value = live_icon, (fmt(h.points) if h.points > 0 else "—")
+        elif h.points > 0:
+            icon, value = played_icon, fmt(h.points)
+        else:
+            icon, value = missed_icon, "не участвовал"
+        hist_lines.append(f"{icon} {escape(h.title)}: {value}")
+
+    participation = f"{stats.participated} из {stats.wars_total} ({stats.pct}%)" if stats.wars_total else "—"
+    best = f"{fmt(stats.best_points)} — {escape(stats.best_title)}" if stats.best_title else "—"
+    if stats.wars_total:
+        summary = [f"Участие: {participation}",
+                   f"Всего: {fmt(stats.total_points)} · в среднем {fmt(stats.avg)}"]
+        if stats.best_title:
+            summary.append(f"Лучшая: {best}")
+        summary_block = "\n".join(summary)
     else:
-        if stats.wars_total:
-            lines.append(f"Участие: {stats.participated} из {stats.wars_total} ({stats.pct}%)")
-            lines.append(f"Всего: {fmt(stats.total_points)} · в среднем {fmt(stats.avg)}")
-            if stats.best_title:
-                lines.append(f"Лучшая: {fmt(stats.best_points)} — {escape(stats.best_title)}")
-        if history:
-            lines.append("")
-            lines.append("<b>Последние КВ:</b>")
-            for h in history:
-                if not h.finished:
-                    icon = "⏳"
-                elif h.points > 0:
-                    icon = "✅"
-                else:
-                    icon = "❌"
-                value = fmt(h.points) if h.points > 0 else ("—" if not h.finished else "не участвовал")
-                lines.append(f"{icon} {escape(h.title)}: {value}")
+        summary_block = "Пока нет данных"
 
-    return "\n".join(lines)
+    return {
+        "ник": escape(p.nick),
+        "имя": name or "—",
+        "юз": user or "—",
+        "телеграм": telegram,
+        "в_клане_с": fmt_date(p.joined_at),
+        "предупреждения": f"{len(warnings)}/{cfg.warn_limit}",
+        "предупреждения_список": "\n".join(warn_lines) or "нет",
+        "предупреждения_блок": warn_block,
+        "кв_участие": participation,
+        "кв_всего": fmt(stats.total_points),
+        "кв_среднее": fmt(stats.avg),
+        "кв_лучшая": best,
+        "кв_сводка": summary_block,
+        "кв_история": "\n".join(hist_lines) or "—",
+    }
+
+
+def fill_template(template: str, values: dict[str, str]) -> str:
+    def repl(m: re.Match) -> str:
+        key = m.group(1).strip().lower().replace(" ", "_")
+        return values.get(key, m.group(0))
+    return PLACEHOLDER_RE.sub(repl, template)
+
+
+def render_card(p: Player, stats: WarStats, history: list[HistoryItem], cfg: Config,
+                warnings: list[Warning] | None = None, template: str | None = None,
+                icons: tuple[str, str, str] = DEFAULT_ICONS) -> str:
+    values = card_values(p, stats, history, cfg, warnings or [], icons)
+    return fill_template(template or DEFAULT_TEMPLATE, values)
+
+
+def get_template(db: Database) -> str:
+    return db.get_setting("card_template") or DEFAULT_TEMPLATE
+
+
+def get_icons(db: Database) -> tuple[str, str, str]:
+    raw = db.get_setting("kv_icons")
+    parts = raw.split("\n") if raw else []
+    return tuple(parts) if len(parts) == 3 else DEFAULT_ICONS
 
 
 def build_card(db: Database, cfg: Config, p: Player, limit: int = 1024) -> str:
     """Собирает текст карточки; при необходимости укорачивает историю под лимит подписи."""
     stats = db.player_stats(p.id)
     warnings = db.list_warnings(p.id)
+    template, icons = get_template(db), get_icons(db)
     size = cfg.history_size
     while True:
-        text = render_card(p, stats, db.player_history(p.id, size), cfg, warnings)
-        if len(text) <= limit or size == 0:
-            return text[:limit]
+        text = render_card(p, stats, db.player_history(p.id, size), cfg, warnings, template, icons)
+        if visible_len(text) <= limit or size == 0:
+            return text
         size -= 1
 
 

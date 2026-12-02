@@ -272,6 +272,10 @@ class Database:
         self.conn.execute("UPDATE players SET dirty = ? WHERE id = ?", (int(dirty), player_id))
         self.conn.commit()
 
+    def mark_all_dirty(self) -> None:
+        self.conn.execute("UPDATE players SET dirty = 1 WHERE active = 1")
+        self.conn.commit()
+
     # ---------- предупреждения ----------
     def add_warning(self, player_id: int, reason: str) -> None:
         self.conn.execute(
