@@ -271,6 +271,19 @@ async def open_panel(message: Message, state: FSMContext, bot: Bot, db: Database
 @router.callback_query(Cb.filter())
 async def on_button(cb: CallbackQuery, callback_data: Cb, state: FSMContext,
                     bot: Bot, db: Database, cfg: Config):
+    try:
+        await handle_button(cb, callback_data, state, bot, db, cfg)
+    except Exception:
+        log.exception("Ошибка кнопки %s", callback_data)
+        await state.clear()
+        try:
+            await cb.answer("⚠️ Что-то пошло не так. Открой /menu заново.", show_alert=True)
+        except Exception:
+            pass
+
+
+async def handle_button(cb: CallbackQuery, callback_data: Cb, state: FSMContext,
+                        bot: Bot, db: Database, cfg: Config):
     if not await is_admin(bot, db, cfg, cb.from_user.id):
         await cb.answer("Только для админов клана.", show_alert=True)
         return
@@ -463,7 +476,8 @@ async def ask(cb: CallbackQuery, state: FSMContext, bot: Bot, db: Database,
         war = db.current_war()
         war_title = (f"в КВ «{escape(war.title)}»" if war
                      else f"(КВ сейчас не идёт — начнётся новая «{escape(kv.default_title(db))}»)")
-    text = PROMPTS[field].format(nick=nick, war=war_title)
+    # replace, а не format: в подсказках есть примеры меток в фигурных скобках
+    text = PROMPTS[field].replace("{nick}", nick).replace("{war}", war_title)
     if field in ("q_tpl", "q_icons"):
         back = btn("✖️ Отмена", "tpl", n=page)
     elif pid:
@@ -479,6 +493,15 @@ async def ask(cb: CallbackQuery, state: FSMContext, bot: Bot, db: Database,
 
 @router.message(Input.waiting, lambda m: not (m.text or "").startswith("/"))
 async def on_input(message: Message, state: FSMContext, bot: Bot, db: Database, cfg: Config):
+    try:
+        await handle_input(message, state, bot, db, cfg)
+    except Exception:
+        log.exception("Ошибка при вводе")
+        await state.clear()
+        await message.answer("⚠️ Что-то пошло не так, ввод отменён. Открой /menu заново.")
+
+
+async def handle_input(message: Message, state: FSMContext, bot: Bot, db: Database, cfg: Config):
     if not await is_admin(bot, db, cfg, message.from_user.id):
         await state.clear()
         return
