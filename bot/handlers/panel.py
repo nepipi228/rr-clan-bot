@@ -214,7 +214,7 @@ def tpl_screen(db: Database, page: int):
     text = (
         "🎨 <b>Оформление карточки</b>\n\n"
         f"Сейчас: <b>{'свой шаблон' if custom else 'стандартный шаблон'}</b>\n"
-        f"Значки истории КВ: {icons[0]} участвовал · {icons[1]} не участвовал · {icons[2]} КВ идёт\n\n"
+        "\n"
         "<b>Как сделать своё оформление:</b>\n"
         "1. Нажми «📄 Текущий шаблон» — бот пришлёт его, скопируй.\n"
         "2. Нажми «✏️ Задать шаблон» и отправь свою версию: любые эмодзи (и премиум), "
@@ -224,7 +224,7 @@ def tpl_screen(db: Database, page: int):
     )
     rows = [
         [btn("✏️ Задать шаблон", "q_tpl", n=page), btn("📄 Текущий шаблон", "tpl_show", n=page)],
-        [btn("🎯 Значки истории КВ", "q_icons", n=page), btn("👁 Предпросмотр", "tpl_prev", n=page)],
+        [btn("👁 Предпросмотр", "tpl_prev", n=page)],
     ]
     if custom or db.get_setting("kv_icons"):
         rows.append([btn("♻️ Вернуть стандартное оформление", "tpl_reset", n=page)])
@@ -399,8 +399,7 @@ async def handle_button(cb: CallbackQuery, callback_data: Cb, state: FSMContext,
     elif a == "tpl_show":
         icons = get_icons(db)
         await bot.send_message(chat_id, get_template(db))
-        await bot.send_message(chat_id, " ".join(icons))
-        toast = "Шаблон и значки отправлены ниже — скопируй и поправь"
+        toast = "Шаблон отправлен ниже — скопируй и поправь"
         text, markup = tpl_screen(db, page)
         await show(bot, chat_id, None, text, markup)
 

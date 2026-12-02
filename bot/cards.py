@@ -22,6 +22,11 @@ def fmt(n: int) -> str:
     return f"{n:,}".replace(",", " ")
 
 
+def fmt_dot(n: int) -> str:
+    """4200 → 4.200"""
+    return f"{n:,}".replace(",", ".")
+
+
 def fmt_date(iso: str) -> str:
     try:
         return datetime.fromisoformat(iso).strftime("%d.%m.%Y")
@@ -30,16 +35,11 @@ def fmt_date(iso: str) -> str:
 
 
 DEFAULT_TEMPLATE = """🎮 <b>{ник}</b>
-
 👤 {телеграм}
-📅 В клане с {в_клане_с}
 {предупреждения_блок}
 
-⚔️ <b>Клановые войны</b>
-{кв_сводка}
-
-<b>Последние КВ:</b>
-{кв_история}"""
+⚔️ <b>Участие в КВ</b>
+{кв_история_цитата}"""
 
 DEFAULT_ICONS = ("✅", "❌", "⏳")  # участвовал / не участвовал / КВ идёт
 
@@ -48,17 +48,12 @@ PLACEHOLDERS = {
     "ник": "игровой ник",
     "имя": "имя в Telegram",
     "юз": "@username в Telegram",
-    "телеграм": "имя и юз одной строкой (или «Telegram не указан»)",
-    "в_клане_с": "дата добавления",
+    "телеграм": "имя и юз одной строкой",
     "предупреждения": "число, например 1/3",
-    "предупреждения_список": "причины предупреждений, каждая с новой строки",
-    "предупреждения_блок": "готовый блок: «🟢 нет» или «⚠️ 1/3» + причины",
-    "кв_участие": "например 5 из 6 (83%)",
-    "кв_всего": "сумма очков за все КВ",
-    "кв_среднее": "среднее за КВ",
-    "кв_лучшая": "лучший результат и название КВ",
-    "кв_сводка": "готовый блок: участие, всего, лучшая",
-    "кв_история": "последние КВ, каждая с новой строки",
+    "предупреждения_список": "причины предупреждений",
+    "предупреждения_блок": "«🟢 нет» или «⚠️ 1/3» + причины",
+    "кв_история": "очки за КВ в столбик (новые сверху, 0 — не участвовал)",
+    "кв_история_цитата": "то же, в сворачиваемой цитате",
 }
 
 PLACEHOLDER_RE = re.compile(r"\{([^{}\n]{1,40})\}")
@@ -84,44 +79,25 @@ def card_values(p: Player, stats: WarStats, history: list[HistoryItem], cfg: Con
     else:
         warn_block = "🟢 Предупреждений нет"
 
-    played_icon, missed_icon, live_icon = icons
-    hist_lines = []
-    for h in history:
-        if not h.finished:
-            icon, value = live_icon, (fmt(h.points) if h.points > 0 else "—")
-        elif h.points > 0:
-            icon, value = played_icon, fmt(h.points)
-        else:
-            icon, value = missed_icon, "не участвовал"
-        hist_lines.append(f"{icon} {escape(h.title)}: {value}")
-
-    participation = f"{stats.participated} из {stats.wars_total} ({stats.pct}%)" if stats.wars_total else "—"
-    best = f"{fmt(stats.best_points)} — {escape(stats.best_title)}" if stats.best_title else "—"
-    if stats.wars_total:
-        summary = [f"Участие: {participation}",
-                   f"Всего: {fmt(stats.total_points)} · в среднем {fmt(stats.avg)}"]
-        if stats.best_title:
-            summary.append(f"Лучшая: {best}")
-        summary_block = "\n".join(summary)
-    else:
-        summary_block = "Пока нет данных"
+    # участие в КВ — просто очки в столбик, новые сверху; не участвовал = 0
+    hist_lines = [fmt_dot(h.points) for h in history]
 
     return {
         "ник": escape(p.nick),
         "имя": name or "—",
         "юз": user or "—",
         "телеграм": telegram,
-        "в_клане_с": fmt_date(p.joined_at),
         "предупреждения": f"{len(warnings)}/{cfg.warn_limit}",
         "предупреждения_список": "\n".join(warn_lines) or "нет",
         "предупреждения_блок": warn_block,
-        "кв_участие": participation,
-        "кв_всего": fmt(stats.total_points),
-        "кв_среднее": fmt(stats.avg),
-        "кв_лучшая": best,
-        "кв_сводка": summary_block,
         "кв_история": "\n".join(hist_lines) or "—",
+        "кв_история_цитата": quote("\n".join(hist_lines) or "—"),
     }
+
+
+def quote(text: str) -> str:
+    """Сворачиваемая цитата Telegram: видно начало, остальное — по нажатию."""
+    return f"<blockquote expandable>{text}</blockquote>"
 
 
 def fill_template(template: str, values: dict[str, str]) -> str:
