@@ -1,4 +1,4 @@
-from . import admin, player, tracker, war
+from . import admin, panel, public, war
 
-# порядок важен: tracker ловит все сообщения и должен быть последним
-routers = [player.router, admin.router, war.router, tracker.router]
+# panel первым: в личке /start открывает админ-панель
+routers = [panel.router, public.router, admin.router, war.router]

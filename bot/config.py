@@ -14,6 +14,7 @@ class Config:
     topic_name: str
     history_size: int
     points_label: str
+    warn_limit: int
 
 
 def load_config() -> Config:
@@ -30,6 +31,7 @@ def load_config() -> Config:
         admin_ids=admin_ids,
         db_path=os.getenv("DB_PATH", "data/clan.db"),
         topic_name=os.getenv("TOPIC_NAME", "👥 Состав клана"),
-        history_size=int(os.getenv("HISTORY_SIZE", "6")),
+        history_size=int(os.getenv("HISTORY_SIZE", "8")),
         points_label=os.getenv("POINTS_LABEL", "очки"),
+        warn_limit=int(os.getenv("WARN_LIMIT", "3")),
     )

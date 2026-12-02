@@ -1,4 +1,4 @@
-"""Карточки игроков: текст, аватарка, публикация и обновление в ветке."""
+"""Карточки игроков: текст, скриншот, публикация и обновление в ветке."""
 import asyncio
 import logging
 from datetime import datetime
@@ -9,7 +9,7 @@ from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 from aiogram.types import InputMediaPhoto
 
 from .config import Config
-from .db import Database, HistoryItem, Player, WarStats
+from .db import Database, HistoryItem, Player, Warning, WarStats
 
 log = logging.getLogger(__name__)
 
@@ -28,18 +28,28 @@ def fmt_date(iso: str) -> str:
         return iso
 
 
-def render_card(p: Player, stats: WarStats, history: list[HistoryItem], cfg: Config) -> str:
+def render_card(p: Player, stats: WarStats, history: list[HistoryItem], cfg: Config,
+                warnings: list[Warning] | None = None) -> str:
     lines = [f"🎮 <b>{escape(p.nick)}</b>", ""]
 
-    if p.tg_id:
-        name = escape(p.tg_name or "без имени")
-        tg = f'👤 <a href="tg://user?id={p.tg_id}">{name}</a>'
-        if p.tg_username:
-            tg += f" · @{escape(p.tg_username)}"
-        lines.append(tg)
+    if p.tg_name and p.tg_username:
+        lines.append(f"👤 {escape(p.tg_name)} · @{escape(p.tg_username)}")
+    elif p.tg_username:
+        lines.append(f"👤 @{escape(p.tg_username)}")
+    elif p.tg_name:
+        lines.append(f"👤 {escape(p.tg_name)}")
     else:
-        lines.append(f"👤 Telegram не привязан\n<i>(игрок может написать /reg {escape(p.nick)})</i>")
+        lines.append("👤 Telegram не указан")
     lines.append(f"📅 В клане с {fmt_date(p.joined_at)}")
+
+    warnings = warnings or []
+    if warnings:
+        icon = "🔴" if len(warnings) >= cfg.warn_limit else "⚠️"
+        lines.append(f"{icon} Предупреждения: {len(warnings)}/{cfg.warn_limit}")
+        for w in warnings[-cfg.warn_limit:]:
+            lines.append(f"   • {fmt_date(w.created_at)[:5]} — {escape(w.reason)}")
+    else:
+        lines.append("🟢 Предупреждений нет")
     lines.append("")
     lines.append(f"⚔️ <b>Клановые войны</b> · {escape(cfg.points_label)}")
 
@@ -53,7 +63,7 @@ def render_card(p: Player, stats: WarStats, history: list[HistoryItem], cfg: Con
                 lines.append(f"Лучшая: {fmt(stats.best_points)} — {escape(stats.best_title)}")
         if history:
             lines.append("")
-            lines.append("<b>Последние войны:</b>")
+            lines.append("<b>Последние КВ:</b>")
             for h in history:
                 if not h.finished:
                     icon = "⏳"
@@ -70,9 +80,10 @@ def render_card(p: Player, stats: WarStats, history: list[HistoryItem], cfg: Con
 def build_card(db: Database, cfg: Config, p: Player, limit: int = 1024) -> str:
     """Собирает текст карточки; при необходимости укорачивает историю под лимит подписи."""
     stats = db.player_stats(p.id)
+    warnings = db.list_warnings(p.id)
     size = cfg.history_size
     while True:
-        text = render_card(p, stats, db.player_history(p.id, size), cfg)
+        text = render_card(p, stats, db.player_history(p.id, size), cfg, warnings)
         if len(text) <= limit or size == 0:
             return text[:limit]
         size -= 1
@@ -89,18 +100,6 @@ async def tg_call(factory, attempts: int = 4):
     return await factory()
 
 
-async def fetch_avatar(bot: Bot, tg_id: int) -> str | None:
-    """file_id текущей аватарки пользователя или None, если её нет/скрыта настройками приватности."""
-    try:
-        photos = await tg_call(lambda: bot.get_user_profile_photos(tg_id, limit=1))
-    except TelegramBadRequest as e:
-        log.info("Не удалось получить аватар %s: %s", tg_id, e)
-        return None
-    if photos.total_count == 0 or not photos.photos:
-        return None
-    return photos.photos[0][-1].file_id  # самый большой размер
-
-
 def card_link(db: Database, message_id: int | None) -> str | None:
     gid, tid = db.group_id, db.thread_id
     if not (gid and tid and message_id):
@@ -110,8 +109,17 @@ def card_link(db: Database, message_id: int | None) -> str | None:
 
 
 async def publish_card(bot: Bot, db: Database, cfg: Config, player_id: int,
-                       refresh_photo: bool = False) -> bool:
-    """Создаёт карточку игрока в ветке или обновляет существующую."""
+                       media_changed: bool = False) -> bool:
+    ok = await _publish_card(bot, db, cfg, player_id, media_changed)
+    if ok:
+        db.set_dirty(player_id, False)
+    return ok
+
+
+async def _publish_card(bot: Bot, db: Database, cfg: Config, player_id: int,
+                        media_changed: bool) -> bool:
+    """Создаёт карточку игрока в ветке или обновляет существующую.
+    media_changed=True — сменился скриншот, картинку надо заменить."""
     chat_id, thread_id = db.group_id, db.thread_id
     if not (chat_id and thread_id):
         return False
@@ -120,14 +128,6 @@ async def publish_card(bot: Bot, db: Database, cfg: Config, player_id: int,
     if not p or not p.active:
         return False
 
-    if refresh_photo and p.tg_id:
-        new_photo = await fetch_avatar(bot, p.tg_id)
-        photo_changed = new_photo != p.photo_id
-        db.set_photo(p.id, new_photo)
-        p.photo_id = new_photo
-    else:
-        photo_changed = False
-
     want_photo = bool(p.photo_id)
     text = build_card(db, cfg, p, CAPTION_LIMIT if want_photo else 4096)
 
@@ -135,7 +135,7 @@ async def publish_card(bot: Bot, db: Database, cfg: Config, player_id: int,
     if p.message_id:
         try:
             if p.has_photo and want_photo:
-                if photo_changed:
+                if media_changed:
                     await tg_call(lambda: bot.edit_message_media(
                         chat_id=chat_id, message_id=p.message_id,
                         media=InputMediaPhoto(media=p.photo_id, caption=text),
@@ -150,7 +150,7 @@ async def publish_card(bot: Bot, db: Database, cfg: Config, player_id: int,
                     text=text, chat_id=chat_id, message_id=p.message_id,
                 ))
                 return True
-            # тип карточки изменился (появилась/пропала аватарка) — пересоздаём
+            # тип карточки изменился (появился/убран скриншот) — пересоздаём
             await delete_card(bot, db, p)
         except TelegramBadRequest as e:
             if "not modified" in str(e):
@@ -180,14 +180,14 @@ async def delete_card(bot: Bot, db: Database, p: Player) -> None:
     db.set_message(p.id, None, False)
 
 
-async def publish_many(bot: Bot, db: Database, cfg: Config, player_ids, refresh_photo=False) -> int:
+async def publish_many(bot: Bot, db: Database, cfg: Config, player_ids) -> int:
     """Массовое обновление с паузами, чтобы не упереться в лимиты Telegram."""
     done = 0
     for i, pid in enumerate(player_ids):
         if i:
             await asyncio.sleep(BULK_DELAY)
         try:
-            if await publish_card(bot, db, cfg, pid, refresh_photo=refresh_photo):
+            if await publish_card(bot, db, cfg, pid):
                 done += 1
         except Exception:  # одна сломанная карточка не должна останавливать остальные
             log.exception("Ошибка при обновлении карточки %s", pid)

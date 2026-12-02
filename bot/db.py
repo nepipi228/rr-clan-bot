@@ -38,6 +38,13 @@ CREATE TABLE IF NOT EXISTS war_results (
     PRIMARY KEY (war_id, player_id)
 );
 
+CREATE TABLE IF NOT EXISTS warnings (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    player_id  INTEGER NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+    reason     TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
 -- задел под отзывы (этап 2)
 CREATE TABLE IF NOT EXISTS reviews (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -69,6 +76,7 @@ class Player:
     has_photo: bool
     joined_at: str
     active: bool
+    dirty: bool = False   # есть изменения, не опубликованные в ветке
 
     @classmethod
     def from_row(cls, r: sqlite3.Row) -> "Player":
@@ -76,6 +84,7 @@ class Player:
             id=r["id"], nick=r["nick"], tg_id=r["tg_id"], tg_name=r["tg_name"],
             tg_username=r["tg_username"], photo_id=r["photo_id"], message_id=r["message_id"],
             has_photo=bool(r["has_photo"]), joined_at=r["joined_at"], active=bool(r["active"]),
+            dirty=bool(r["dirty"]),
         )
 
 
@@ -85,6 +94,13 @@ class War:
     title: str
     started_at: str
     ended_at: str | None
+
+
+@dataclass
+class Warning:
+    id: int
+    reason: str
+    created_at: str
 
 
 @dataclass
@@ -120,7 +136,13 @@ class Database:
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.executescript(SCHEMA)
+        self._migrate()
         self.conn.commit()
+
+    def _migrate(self) -> None:
+        cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(players)")}
+        if "dirty" not in cols:
+            self.conn.execute("ALTER TABLE players ADD COLUMN dirty INTEGER NOT NULL DEFAULT 0")
 
     # ---------- настройки ----------
     def get_setting(self, key: str) -> str | None:
@@ -225,6 +247,34 @@ class Database:
         )
         self.conn.commit()
 
+    def set_dirty(self, player_id: int, dirty: bool = True) -> None:
+        self.conn.execute("UPDATE players SET dirty = ? WHERE id = ?", (int(dirty), player_id))
+        self.conn.commit()
+
+    # ---------- предупреждения ----------
+    def add_warning(self, player_id: int, reason: str) -> None:
+        self.conn.execute(
+            "INSERT INTO warnings(player_id, reason, created_at) VALUES(?, ?, ?)",
+            (player_id, reason, now_iso()),
+        )
+        self.conn.commit()
+
+    def list_warnings(self, player_id: int) -> list[Warning]:
+        rows = self.conn.execute(
+            "SELECT * FROM warnings WHERE player_id = ? ORDER BY id", (player_id,)
+        ).fetchall()
+        return [Warning(r["id"], r["reason"], r["created_at"]) for r in rows]
+
+    def remove_last_warning(self, player_id: int) -> bool:
+        r = self.conn.execute(
+            "SELECT id FROM warnings WHERE player_id = ? ORDER BY id DESC LIMIT 1", (player_id,)
+        ).fetchone()
+        if not r:
+            return False
+        self.conn.execute("DELETE FROM warnings WHERE id = ?", (r["id"],))
+        self.conn.commit()
+        return True
+
     def rename(self, player_id: int, new_nick: str) -> bool:
         new_nick = " ".join(new_nick.split())
         other = self.find_by_nick(new_nick, include_inactive=True)
@@ -290,6 +340,12 @@ class Database:
             (war_id, player_id, points),
         )
         self.conn.commit()
+
+    def get_result(self, war_id: int, player_id: int) -> int | None:
+        r = self.conn.execute(
+            "SELECT points FROM war_results WHERE war_id = ? AND player_id = ?", (war_id, player_id)
+        ).fetchone()
+        return r["points"] if r else None
 
     def war_results(self, war_id: int) -> list[tuple[Player, int]]:
         rows = self.conn.execute(

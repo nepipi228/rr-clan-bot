@@ -4,19 +4,26 @@ import logging
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
-from aiogram.types import BotCommand, BotCommandScopeAllGroupChats, BotCommandScopeAllPrivateChats
+from aiogram.types import (BotCommand, BotCommandScopeAllChatAdministrators, BotCommandScopeAllGroupChats,
+                           BotCommandScopeAllPrivateChats)
 
 from .config import load_config
 from .db import Database
 from .handlers import routers
 
 COMMANDS = [
-    BotCommand(command="reg", description="Привязать Telegram к нику в игре"),
-    BotCommand(command="me", description="Моя карточка"),
-    BotCommand(command="profile", description="Карточка игрока"),
-    BotCommand(command="top", description="Рейтинг по клановым войнам"),
-    BotCommand(command="refresh", description="Обновить мою аватарку и имя"),
+    BotCommand(command="card", description="Карточка игрока"),
+    BotCommand(command="top", description="Рейтинг по КВ"),
     BotCommand(command="help", description="Все команды"),
+]
+
+ADMIN_COMMANDS = [BotCommand(command="menu", description="Админ-панель (в личке с ботом)")] + COMMANDS + [
+    BotCommand(command="kv", description="Записать очки КВ: Ник 1234"),
+    BotCommand(command="kv_status", description="Кто записан в текущей КВ"),
+    BotCommand(command="kv_end", description="Завершить КВ"),
+    BotCommand(command="add", description="Добавить игрока: Ник | Имя | @username"),
+    BotCommand(command="screen", description="Скрин профиля: фото с подписью /screen Ник"),
+    BotCommand(command="players", description="Список состава"),
 ]
 
 
@@ -32,8 +39,9 @@ async def main() -> None:
     dp = Dispatcher(db=db, cfg=cfg)
     dp.include_routers(*routers)
 
-    for scope in (BotCommandScopeAllPrivateChats(), BotCommandScopeAllGroupChats()):
-        await bot.set_my_commands(COMMANDS, scope=scope)
+    await bot.set_my_commands(COMMANDS, scope=BotCommandScopeAllGroupChats())
+    await bot.set_my_commands(ADMIN_COMMANDS, scope=BotCommandScopeAllPrivateChats())
+    await bot.set_my_commands(ADMIN_COMMANDS, scope=BotCommandScopeAllChatAdministrators())
 
     logging.info("Бот запущен")
     await bot.delete_webhook(drop_pending_updates=True)
