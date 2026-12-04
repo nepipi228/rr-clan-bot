@@ -12,7 +12,7 @@ from html import escape
 from aiogram import Bot, F, Router
 from aiogram.enums import ChatType
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.filters import Command, CommandStart
+from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.filters.callback_data import CallbackData
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -24,7 +24,7 @@ from ..cards import (CAPTION_LIMIT, DEFAULT_ICONS, DEFAULT_TEMPLATE, PLACEHOLDER
 from ..config import Config
 from ..db import Database
 from . import war as kv
-from .common import clean_nick, is_admin, normalize_username, parse_add_line
+from .common import clean_nick, full_name, is_admin, is_owner, normalize_username, parse_add_line
 from .public import HELP
 
 log = logging.getLogger(__name__)
@@ -80,7 +80,7 @@ async def show(bot: Bot, chat_id: int, old: Message | None, text: str,
 
 # ---------------------------------------------------------------- экраны
 
-def main_screen(db: Database, page: int) -> tuple[str, InlineKeyboardMarkup]:
+def main_screen(db: Database, page: int, owner: bool = False) -> tuple[str, InlineKeyboardMarkup]:
     players = db.list_players()
     war = db.current_war()
     recorded = {p.id for p, _ in db.war_results(war.id)} if war else set()
@@ -116,6 +116,8 @@ def main_screen(db: Database, page: int) -> tuple[str, InlineKeyboardMarkup]:
         )
     b.row(btn("➕ Добавить игроков", "q_add", n=page), btn("⚔️ КВ", "kv", n=page))
     b.row(btn("🎨 Оформление карточки", "tpl", n=page))
+    if owner:
+        b.row(btn("👮 Админы бота", "adm", n=page))
     if dirty:
         b.row(btn(f"📤 Опубликовать все черновики ({len(dirty)})", "pub_all", n=page))
     return "\n".join(lines), b.as_markup()
@@ -204,6 +206,28 @@ def kv_screen(db: Database, page: int):
     return text, kb(*rows)
 
 
+def admins_screen(db: Database, cfg: Config, page: int):
+    helpers = db.list_bot_admins()
+    lines = ["👮 <b>Админы бота</b>", "",
+             "Админы могут добавлять игроков, заполнять профили, вести КВ и публиковать карточки.",
+             "Админы группы клана тоже считаются админами бота автоматически.", "",
+             "Свой ID человек может узнать, написав этому боту /start (или у @userinfobot).", ""]
+    lines.append(f"👑 Главные (из настроек сервера): {len(cfg.admin_ids)}")
+    if helpers:
+        lines.append("\n<b>Помощники:</b>")
+        for h in helpers:
+            u = f" · @{escape(h['username'])}" if h["username"] else ""
+            name = escape(h["name"]) if h["name"] else "ещё не заходил в бота"
+            lines.append(f"• <code>{h['user_id']}</code> — {name}{u}")
+    else:
+        lines.append("\nПомощников пока нет.")
+    rows = [[btn("➕ Добавить по ID", "q_adm", n=page)]]
+    for h in helpers:
+        rows.append([btn(f"❌ Убрать {h['name'] or h['user_id']}", "adm_del", h["user_id"], page)])
+    rows.append([btn("⬅️ Назад", "home", n=page)])
+    return "\n".join(lines), kb(*rows)
+
+
 TOKEN_RE = re.compile(r"<tg-emoji[^>]*>.*?</tg-emoji>|\S+", re.S)
 
 
@@ -248,6 +272,10 @@ PROMPTS = {
               "Карточки не изменятся в ветке, пока не нажмёшь «📤 Опубликовать все черновики»."),
     "q_icons": ("🎯 Отправь <b>3 эмодзи через пробел</b> для истории КВ:\n"
                 "участвовал · не участвовал · КВ идёт.\n\nНапример: ✅ ❌ ⏳ (премиум-эмодзи тоже можно)"),
+    "q_adm": ("👮 Отправь Telegram ID будущего админа — число, например <code>512345678</code>.\n"
+              "Можно сразу несколько, каждый с новой строки, и подписать имя:\n"
+              "<code>512345678 Дима\n698765432 Саша</code>\n\n"
+              "Свой ID человек узнает, написав этому боту /start."),
     "q_bulk": ("📝 Отправь очки КВ списком, каждый игрок с новой строки:\n"
                "<code>Shaman 2100\nDragonSlayer 1850\nМага Огня 0</code>"),
 }
@@ -257,12 +285,17 @@ PROMPTS = {
 
 @router.message(CommandStart())
 @router.message(Command("menu", "cancel"))
-async def open_panel(message: Message, state: FSMContext, bot: Bot, db: Database, cfg: Config):
+async def open_panel(message: Message, command: CommandObject, state: FSMContext,
+                     bot: Bot, db: Database, cfg: Config):
     await state.clear()
-    if not await is_admin(bot, db, cfg, message.from_user.id):
+    user = message.from_user
+    if db.is_bot_admin(user.id):  # обновим имя помощника в списке
+        db.add_bot_admin(user.id, full_name(user), user.username)
+    if not await is_admin(bot, db, cfg, user.id):
         await message.answer(HELP)
+        await message.answer(f"Твой Telegram ID: <code>{user.id}</code>")
         return
-    text, markup = main_screen(db, 0)
+    text, markup = main_screen(db, 0, is_owner(cfg, user.id))
     await message.answer(text, reply_markup=markup)
 
 
@@ -299,8 +332,13 @@ async def handle_button(cb: CallbackQuery, callback_data: Cb, state: FSMContext,
     if not a.startswith("q_"):
         await state.clear()  # любая навигация отменяет незаконченный ввод
 
+    owner = is_owner(cfg, cb.from_user.id)
+    if (a.startswith("adm") or a == "q_adm") and not owner:
+        await cb.answer("Управлять админами может только главный админ.", show_alert=True)
+        return
+
     if a == "home":
-        text, markup = main_screen(db, page)
+        text, markup = main_screen(db, page, owner)
         await show(bot, chat_id, cb.message, text, markup)
 
     elif a in ("pl", "next"):
@@ -358,7 +396,17 @@ async def handle_button(cb: CallbackQuery, callback_data: Cb, state: FSMContext,
             await delete_card(bot, db, p)
             db.deactivate(pid)
             toast = f"{p.nick} удалён"
-        text, markup = main_screen(db, page)
+        text, markup = main_screen(db, page, owner)
+        await show(bot, chat_id, cb.message, text, markup)
+
+    elif a == "adm":
+        text, markup = admins_screen(db, cfg, page)
+        await show(bot, chat_id, cb.message, text, markup)
+
+    elif a == "adm_del":
+        db.remove_bot_admin(pid)
+        toast = "Админ убран"
+        text, markup = admins_screen(db, cfg, page)
         await show(bot, chat_id, cb.message, text, markup)
 
     elif a == "kv":
@@ -479,6 +527,8 @@ async def ask(cb: CallbackQuery, state: FSMContext, bot: Bot, db: Database,
     text = PROMPTS[field].replace("{nick}", nick).replace("{war}", war_title)
     if field in ("q_tpl", "q_icons"):
         back = btn("✖️ Отмена", "tpl", n=page)
+    elif field == "q_adm":
+        back = btn("✖️ Отмена", "adm", n=page)
     elif pid:
         back = btn("✖️ Отмена", "pl", pid, page)
     else:
@@ -516,7 +566,7 @@ async def handle_input(message: Message, state: FSMContext, bot: Bot, db: Databa
         except (TelegramBadRequest, TypeError):
             pass
         if to_main:
-            t, m = main_screen(db, page)
+            t, m = main_screen(db, page, is_owner(cfg, message.from_user.id))
             await show(bot, chat_id, None, (extra + "\n\n" if extra else "") + t, m)
         else:
             await open_player(bot, chat_id, None, db, cfg, pid, page, note=screen_text_note or "")
@@ -555,6 +605,44 @@ async def handle_input(message: Message, state: FSMContext, bot: Bot, db: Databa
         if updated:
             extra += "\n📝 Карточки обновлены как черновики — опубликуй их кнопкой ниже."
         await done(to_main=True, extra=extra)
+        return
+
+    # --- админы ---
+    if field == "q_adm":
+        if not is_owner(cfg, message.from_user.id):
+            await state.clear()
+            return
+        added, bad = [], []
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            uid, _, name = line.partition(" ")
+            if not uid.isdigit() or not (5 <= len(uid) <= 15):
+                bad.append(escape(line))
+                continue
+            name = " ".join(name.split())[:64] or None
+            db.add_bot_admin(int(uid), name, None)
+            added.append((int(uid), name))
+        if not added:
+            await message.answer("Не нашёл ни одного ID. Пришли число, например <code>512345678</code>.")
+            return
+        notes = []
+        for uid, name in added:
+            try:  # получится, только если человек уже писал боту
+                await bot.send_message(uid, "👮 Тебе выдали права админа бота клана. Напиши /menu, чтобы открыть панель.")
+                notes.append(f"✅ <code>{uid}</code> {escape(name or '')} — уведомлён")
+            except Exception:
+                notes.append(f"✅ <code>{uid}</code> {escape(name or '')} — добавлен; пусть напишет боту /menu")
+        if bad:
+            notes.append("⚠️ Не понял строки: " + "; ".join(bad))
+        await state.clear()
+        try:
+            await bot.delete_message(chat_id, data.get("prompt"))
+        except (TelegramBadRequest, TypeError):
+            pass
+        t, m = admins_screen(db, cfg, page)
+        await show(bot, chat_id, None, "\n".join(notes) + "\n\n" + t, m)
         return
 
     # --- оформление ---

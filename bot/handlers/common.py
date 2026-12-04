@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from aiogram import Bot
 from aiogram.enums import ChatMemberStatus
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import Message
+from aiogram.types import Message, User
 
 from ..config import Config
 from ..db import Database, Player
@@ -16,8 +16,13 @@ LINE_RE = re.compile(r"^(?P<nick>.+?)(?:\s*[:=—–-]\s*|\s+)(?P<pts>\d+)$")
 USERNAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{3,31}$")
 
 
+def is_owner(cfg: Config, user_id: int) -> bool:
+    """Главные админы — из ADMIN_IDS в .env. Только они назначают помощников."""
+    return user_id in cfg.admin_ids
+
+
 async def is_admin(bot: Bot, db: Database, cfg: Config, user_id: int) -> bool:
-    if user_id in cfg.admin_ids:
+    if user_id in cfg.admin_ids or db.is_bot_admin(user_id):
         return True
     if not db.group_id:
         return False
@@ -26,6 +31,10 @@ async def is_admin(bot: Bot, db: Database, cfg: Config, user_id: int) -> bool:
     except TelegramBadRequest:
         return False
     return member.status in ADMIN_STATUSES
+
+
+def full_name(u: User) -> str:
+    return u.full_name or u.username or str(u.id)
 
 
 def clean_nick(text: str) -> str:

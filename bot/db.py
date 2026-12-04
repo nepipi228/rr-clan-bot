@@ -46,6 +46,13 @@ CREATE TABLE IF NOT EXISTS warnings (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS bot_admins (
+    user_id   INTEGER PRIMARY KEY,
+    name      TEXT,
+    username  TEXT,
+    added_at  TEXT NOT NULL
+);
+
 -- задел под отзывы (этап 2)
 CREATE TABLE IF NOT EXISTS reviews (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -275,6 +282,27 @@ class Database:
     def mark_all_dirty(self) -> None:
         self.conn.execute("UPDATE players SET dirty = 1 WHERE active = 1")
         self.conn.commit()
+
+    # ---------- помощники-админы ----------
+    def add_bot_admin(self, user_id: int, name: str, username: str | None) -> None:
+        self.conn.execute(
+            "INSERT INTO bot_admins(user_id, name, username, added_at) VALUES(?, ?, ?, ?) "
+            "ON CONFLICT(user_id) DO UPDATE SET name = COALESCE(excluded.name, name), "
+            "username = COALESCE(excluded.username, username)",
+            (user_id, name, username, now_iso()),
+        )
+        self.conn.commit()
+
+    def remove_bot_admin(self, user_id: int) -> None:
+        self.conn.execute("DELETE FROM bot_admins WHERE user_id = ?", (user_id,))
+        self.conn.commit()
+
+    def list_bot_admins(self) -> list[sqlite3.Row]:
+        return self.conn.execute("SELECT * FROM bot_admins ORDER BY added_at").fetchall()
+
+    def is_bot_admin(self, user_id: int) -> bool:
+        return self.conn.execute(
+            "SELECT 1 FROM bot_admins WHERE user_id = ?", (user_id,)).fetchone() is not None
 
     # ---------- предупреждения ----------
     def add_warning(self, player_id: int, reason: str) -> None:
