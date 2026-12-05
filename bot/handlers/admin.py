@@ -8,7 +8,7 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandObject
 from aiogram.types import Message
 
-from ..cards import delete_card, publish_card, publish_many
+from ..cards import delete_card, publish_card, publish_many, safe_publish_warnings
 from ..config import Config
 from ..db import Database
 from .common import (ADMIN_STATUSES, clean_nick, is_admin, normalize_username, parse_add_line,
@@ -73,6 +73,7 @@ async def setup(message: Message, command: CommandObject, bot: Bot, db: Database
     old_group = db.group_id
     db.set_setting("group_id", chat.id)
     db.set_setting("thread_id", thread_id)
+    db.set_setting("warn_msg_id", "")
 
     await bot.send_message(
         chat.id,
@@ -95,6 +96,7 @@ async def setup(message: Message, command: CommandObject, bot: Bot, db: Database
     await message.answer(f"✅ Ветка настроена. Игроков в базе: {len(plist)}.")
     if plist:
         await publish_many(bot, db, cfg, [p.id for p in plist])
+    await safe_publish_warnings(bot, db, cfg)
 
 
 async def add(message: Message, command: CommandObject, bot: Bot, db: Database, cfg: Config):
@@ -272,4 +274,5 @@ async def refresh(message: Message, command: CommandObject, bot: Bot, db: Databa
     plist = db.list_players()
     await message.answer(f"🔄 Обновляю {len(plist)} карточек, это займёт ~{len(plist) * 2} с…")
     n = await publish_many(bot, db, cfg, [p.id for p in plist])
+    await safe_publish_warnings(bot, db, cfg)
     await message.answer(f"✅ Обновлено карточек: {n}")

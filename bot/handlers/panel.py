@@ -20,7 +20,8 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from ..cards import (CAPTION_LIMIT, DEFAULT_ICONS, DEFAULT_TEMPLATE, PLACEHOLDERS, build_card, delete_card, fmt,
-                     fmt_date, get_icons, get_template, publish_card, publish_many, visible_len)
+                     fmt_date, get_icons, get_template, publish_card, publish_many, render_warnings_summary,
+                     safe_publish_warnings, visible_len)
 from ..config import Config
 from ..db import Database
 from . import war as kv
@@ -115,7 +116,7 @@ def main_screen(db: Database, page: int, owner: bool = False) -> tuple[str, Inli
             btn("▶️", "home", n=page + 1) if page < pages - 1 else btn("·", "noop", n=page),
         )
     b.row(btn("➕ Добавить игроков", "q_add", n=page), btn("⚔️ КВ", "kv", n=page))
-    b.row(btn("🎨 Оформление карточки", "tpl", n=page))
+    b.row(btn("⚠️ Сводка предупреждений", "wsum", n=page), btn("🎨 Оформление", "tpl", n=page))
     if owner:
         b.row(btn("👮 Админы бота", "adm", n=page))
     if dirty:
@@ -359,6 +360,7 @@ async def handle_button(cb: CallbackQuery, callback_data: Cb, state: FSMContext,
             await cb.answer("Ветка не настроена: напиши /setup в группе клана.", show_alert=True)
             return
         ok = await publish_card(bot, db, cfg, pid, media_changed=True)
+        await safe_publish_warnings(bot, db, cfg)
         toast = "📤 Опубликовано в ветке" if ok else "Не получилось опубликовать"
         await open_player(bot, chat_id, cb.message, db, cfg, pid, page,
                           note="📤 <b>Опубликовано!</b>" if ok else "")
@@ -395,6 +397,7 @@ async def handle_button(cb: CallbackQuery, callback_data: Cb, state: FSMContext,
         if p:
             await delete_card(bot, db, p)
             db.deactivate(pid)
+            await safe_publish_warnings(bot, db, cfg)
             toast = f"{p.nick} удалён"
         text, markup = main_screen(db, page, owner)
         await show(bot, chat_id, cb.message, text, markup)
@@ -439,6 +442,19 @@ async def handle_button(cb: CallbackQuery, callback_data: Cb, state: FSMContext,
         else:
             text = "КВ уже завершена."
         await show(bot, chat_id, cb.message, text, kb([btn("⬅️ В меню", "home", n=page)]))
+
+    elif a == "wsum":
+        text = ("👁 Так сводка выглядит (она закреплена в ветке и обновляется при каждой публикации):"
+                + SEPARATOR + render_warnings_summary(db, cfg))
+        markup = kb([btn("📤 Обновить в ветке сейчас", "wsum_pub", n=page)], [btn("⬅️ Назад", "home", n=page)])
+        await show(bot, chat_id, cb.message, text, markup)
+
+    elif a == "wsum_pub":
+        if not db.thread_id:
+            await cb.answer("Ветка не настроена: напиши /setup в группе клана.", show_alert=True)
+            return
+        await safe_publish_warnings(bot, db, cfg)
+        toast = "📤 Сводка обновлена в ветке"
 
     elif a == "tpl":
         text, markup = tpl_screen(db, page)
@@ -505,6 +521,7 @@ async def show_preview(bot: Bot, chat_id: int, old: Message | None, db: Database
 async def publish_bg(bot: Bot, db: Database, cfg: Config, chat_id: int, ids: list[int],
                      quiet: bool = False) -> None:
     n = await publish_many(bot, db, cfg, ids)
+    await safe_publish_warnings(bot, db, cfg)
     if not quiet:
         await bot.send_message(chat_id, f"📤 Опубликовано карточек: {n}",
                                reply_markup=kb([btn("⬅️ В меню", "home")]))

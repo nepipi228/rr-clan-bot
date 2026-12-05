@@ -219,6 +219,67 @@ async def _publish_card(bot: Bot, db: Database, cfg: Config, player_id: int,
     return True
 
 
+# ---------------------------------------------------------------- сводка предупреждений
+
+def render_warnings_summary(db: Database, cfg: Config) -> str:
+    """Сообщение-сводка: у кого есть предупреждения и за что."""
+    rows = []
+    for p in db.list_players():
+        warns = db.list_warnings(p.id)
+        if warns:
+            rows.append((p, warns))
+    rows.sort(key=lambda x: (-len(x[1]), x[0].nick.casefold()))
+
+    lines = ["⚠️ <b>Предупреждения</b>", ""]
+    if not rows:
+        lines.append("🟢 Ни у кого нет предупреждений.")
+        return "\n".join(lines)
+
+    for p, warns in rows:
+        who = f"@{escape(p.tg_username)} ({escape(p.nick)})" if p.tg_username else f"<b>{escape(p.nick)}</b>"
+        icon = "🔴" if len(warns) >= cfg.warn_limit else "⚠️"
+        lines.append(f"{icon} {who} — {len(warns)}/{cfg.warn_limit}")
+        for w in warns:
+            lines.append(f"   • {fmt_date(w.created_at)[:5]} — {escape(w.reason)}")
+        lines.append("")
+
+    text = "\n".join(lines).rstrip()
+    if visible_len(text) > 4000:  # лимит сообщения Telegram — 4096
+        text = text[:3900].rsplit("\n", 1)[0] + "\n…"
+    return text
+
+
+async def publish_warnings(bot: Bot, db: Database, cfg: Config) -> bool:
+    """Создаёт или обновляет закреплённую сводку предупреждений в ветке."""
+    chat_id, thread_id = db.group_id, db.thread_id
+    if not (chat_id and thread_id):
+        return False
+    text = render_warnings_summary(db, cfg)
+    msg_id = int(db.get_setting("warn_msg_id") or 0)
+    if msg_id:
+        try:
+            await tg_call(lambda: bot.edit_message_text(text=text, chat_id=chat_id, message_id=msg_id))
+            return True
+        except TelegramBadRequest as e:
+            if "not modified" in str(e):
+                return True
+            log.warning("Сводку предупреждений не удалось обновить (%s), отправляю заново", e)
+    msg = await tg_call(lambda: bot.send_message(chat_id, text, message_thread_id=thread_id))
+    db.set_setting("warn_msg_id", msg.message_id)
+    try:
+        await bot.pin_chat_message(chat_id, msg.message_id, disable_notification=True)
+    except TelegramBadRequest as e:
+        log.info("Не удалось закрепить сводку: %s", e)
+    return True
+
+
+async def safe_publish_warnings(bot: Bot, db: Database, cfg: Config) -> None:
+    try:
+        await publish_warnings(bot, db, cfg)
+    except Exception:
+        log.exception("Ошибка при обновлении сводки предупреждений")
+
+
 async def delete_card(bot: Bot, db: Database, p: Player) -> None:
     if p.message_id and db.group_id:
         try:
